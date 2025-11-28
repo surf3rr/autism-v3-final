@@ -34,7 +34,8 @@ export const VocalizationModule: React.FC<VocalizationModuleProps> = ({ onComple
     }, []);
 
     const connectWebSocket = () => {
-        const ws = new WebSocket('ws://localhost:8000/ws/audio');
+        const wsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:8000';
+        const ws = new WebSocket(`${wsUrl}/ws/audio`);
         ws.onopen = () => setIsConnected(true);
         ws.onmessage = (event) => {
             const data = JSON.parse(event.data);

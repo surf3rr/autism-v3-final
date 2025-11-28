@@ -111,6 +111,12 @@ class TrackingEngine:
                     results["movement_counters"] = pose_data.get("movement_counters", {})
                     results["repetitive_patterns"] = pose_data.get("repetitive_patterns", {})
                     
+                    # Encode annotated image if available
+                    annotated_image = pose_data.get("annotated_image")
+                    if annotated_image is not None:
+                        _, buffer = cv2.imencode('.jpg', annotated_image)
+                        results["processed_image"] = base64.b64encode(buffer).decode('utf-8')
+                    
                     # Calculate overall movement score
                     patterns = pose_data.get("repetitive_patterns", {})
                     results["movement_score"] = patterns.get("total_movements", 0)

@@ -176,6 +176,9 @@ async def websocket_endpoint(websocket: WebSocket):
                             response["rocking_detected"] = analysis.get("rocking_detected", False)
                             response["arm_swaying_detected"] = analysis.get("arm_swaying_detected", False)
                         
+                        if "processed_image" in analysis:
+                            response["processed_image"] = analysis["processed_image"]
+                        
                         response["movement_score"] = session["metrics"]["bodyMovementSum"]
                         response["total_movements"] = session["metrics"]["totalRepetitiveMovements"]
 

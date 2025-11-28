@@ -33,7 +33,8 @@ export const RepetitiveBehaviorModule: React.FC<RepetitiveBehaviorModuleProps> =
     }, []);
 
     const connectWebSocket = () => {
-        const ws = new WebSocket('ws://localhost:8000/ws/analyze');
+        const wsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:8000';
+        const ws = new WebSocket(`${wsUrl}/ws/analyze`);
         ws.onopen = () => setIsConnected(true);
         ws.onmessage = (event) => {
             const data = JSON.parse(event.data);
@@ -139,16 +140,27 @@ export const RepetitiveBehaviorModule: React.FC<RepetitiveBehaviorModuleProps> =
             </CardHeader>
             <CardContent className="space-y-6">
                 <div className="aspect-video bg-gray-100 rounded-lg overflow-hidden relative">
+                    {/* Raw Video Feed (Hidden when processing, or used as source) */}
                     <video
                         ref={videoRef}
                         autoPlay
                         playsInline
                         muted
-                        className="w-full h-full object-cover"
+                        className={`w-full h-full object-cover ${feedback?.processed_image ? 'hidden' : 'block'}`}
                     />
+
+                    {/* Processed Video Feed (Server-side rendered) */}
+                    {feedback?.processed_image && (
+                        <img
+                            src={`data:image/jpeg;base64,${feedback.processed_image}`}
+                            className="w-full h-full object-cover absolute top-0 left-0"
+                            alt="Processed Pose Tracking"
+                        />
+                    )}
+
                     <canvas ref={canvasRef} className="hidden" />
 
-                    {isRecording && feedback && (
+                    {isRecording && feedback && !feedback.processed_image && (
                         <div className="absolute top-2 left-2 bg-black/50 text-white p-2 rounded text-xs">
                             Pose Detected: {feedback.pose_detected ? "YES" : "No"} <br />
                             Movement Score: {feedback.movement_score?.toFixed(2)}
@@ -156,7 +168,7 @@ export const RepetitiveBehaviorModule: React.FC<RepetitiveBehaviorModuleProps> =
                     )}
 
                     {isRecording && (
-                        <div className="absolute top-4 right-4 bg-red-500 text-white px-3 py-1 rounded-full animate-pulse">
+                        <div className="absolute top-4 right-4 bg-red-500 text-white px-3 py-1 rounded-full animate-pulse z-10">
                             {timeLeft}s
                         </div>
                     )}

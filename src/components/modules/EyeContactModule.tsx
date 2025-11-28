@@ -44,7 +44,8 @@ export const EyeContactModule: React.FC<EyeContactModuleProps> = ({ onComplete }
     }, []);
 
     const connectWebSocket = () => {
-        const ws = new WebSocket('ws://localhost:8000/ws/analyze');
+        const wsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:8000';
+        const ws = new WebSocket(`${wsUrl}/ws/analyze`);
 
         ws.onopen = () => {
             console.log('Connected to NeuroLens Backend');
