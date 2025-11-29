@@ -140,8 +140,9 @@ async def websocket_endpoint(websocket: WebSocket):
 
                 # 3. Gestures
                 elif task == "gestures":
-                    response["hands_detected"] = analysis["hands_detected"]
-                    if analysis["hands_detected"]:
+                    # Pass through ALL analysis data for the multi-modal frontend
+                    response.update(analysis)
+                    if analysis.get("hands_detected"):
                         session["metrics"]["handsDetectedFrames"] += 1
 
                 # 4. Repetitive
@@ -184,10 +185,32 @@ async def websocket_endpoint(websocket: WebSocket):
 
             await websocket.send_json(response)
             
-    except WebSocketDisconnect:
-        print("Client disconnected")
     except Exception as e:
         print(f"WebSocket Error: {e}")
+
+@app.websocket("/ws/analyze_ml")
+async def websocket_ml_endpoint(websocket: WebSocket):
+    await websocket.accept()
+    try:
+        while True:
+            raw_data = await websocket.receive_text()
+            try:
+                data = json.loads(raw_data)
+                image_data = data.get("image", "")
+                task = data.get("task", "name_response_ml")
+                
+                analysis = tracking_engine.process_frame(image_data, task)
+                
+                if analysis:
+                    await websocket.send_json(analysis)
+                else:
+                    await websocket.send_json({"status": "failed", "head_pose_detected": False})
+            except json.JSONDecodeError:
+                pass
+    except WebSocketDisconnect:
+        print("ML Client disconnected")
+    except Exception as e:
+        print(f"ML WS Error: {e}")
 
 @app.websocket("/ws/audio")
 async def websocket_audio_endpoint(websocket: WebSocket):
@@ -212,34 +235,34 @@ async def websocket_audio_endpoint(websocket: WebSocket):
             data = await websocket.receive_text()
             
             # Analyze audio
-            analysis = audio_analyzer.analyze_audio_chunk(data)
+            # The new analyzer returns a rich dictionary
+            analysis = audio_analyzer.process_chunk(data)
             
             if analysis:
                 session_metrics["totalChunks"] += 1
-                session_metrics["totalRMS"] += analysis["rms"]
                 
-                if analysis["rms"] > session_metrics["maxRMS"]:
-                    session_metrics["maxRMS"] = analysis["rms"]
+                # Extract legacy metrics if available (or calculate/mock them if needed)
+                # The new analyzer focuses on events, but we can assume some defaults for visualization
+                # Note: The new analyzer doesn't return raw RMS in the top level, 
+                # but we can modify it or just use the event data.
                 
-                if analysis["is_speech"]:
-                    session_metrics["speechChunks"] += 1
-                elif analysis["is_silence"]:
-                    session_metrics["silenceChunks"] += 1
+                # Let's assume we want to send the FULL analysis back to the frontend
+                # so it can show "Name Called", "Response Detected", etc.
                 
-                # Calculate vocalization percentage
-                vocal_percentage = 0
-                if session_metrics["totalChunks"] > 0:
-                    vocal_percentage = (session_metrics["speechChunks"] / session_metrics["totalChunks"]) * 100
+                # Update session metrics based on new data
+                if analysis["response_detected"]:
+                     session_metrics["speechChunks"] += 1
                 
                 # Send real-time feedback
-                await websocket.send_json({
-                    "rms": analysis["rms"],
-                    "is_speech": analysis["is_speech"],
-                    "volume_level": analysis["volume_level"],
-                    "vocal_percentage": vocal_percentage,
+                # We merge the analysis result with our session metrics
+                response = {
+                    "vocal_percentage": (session_metrics["speechChunks"] / session_metrics["totalChunks"] * 100) if session_metrics["totalChunks"] > 0 else 0,
                     "speech_chunks": session_metrics["speechChunks"],
-                    "total_chunks": session_metrics["totalChunks"]
-                })
+                    "total_chunks": session_metrics["totalChunks"],
+                    **analysis # Include all new fields: name_called, reaction_time_ms, etc.
+                }
+                
+                await websocket.send_json(response)
                 
     except WebSocketDisconnect:
         print("Audio client disconnected")

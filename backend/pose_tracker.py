@@ -1,308 +1,316 @@
-import mediapipe as mp
 import cv2
+import mediapipe as mp
 import numpy as np
-import csv
-from datetime import datetime
-from collections import defaultdict
-import os
+import time
+from collections import deque
+import math
+
+# Initialize MediaPipe Pose
+mp_pose = mp.solutions.pose
+mp_drawing = mp.solutions.drawing_utils
+mp_drawing_styles = mp.solutions.drawing_styles
+
+# Initialize pose detection
+pose = mp_pose.Pose(
+    static_image_mode=False,
+    model_complexity=1,
+    enable_segmentation=False,
+    min_detection_confidence=0.5,
+    min_tracking_confidence=0.5)
+
+# Parameters for repetitive behavior detection
+BUFFER_SIZE = 150  # 5 seconds at 30 FPS
+rocking_buffer = deque(maxlen=BUFFER_SIZE)
+flapping_buffer = deque(maxlen=BUFFER_SIZE)
+
+# Thresholds for detection
+ROCKING_THRESHOLD = 0.1  # Adjust based on testing
+FLAPPING_THRESHOLD = 0.15  # Adjust based on testing
+
+def calculate_angle(a, b, c):
+    """Calculate the angle between three points"""
+    a = np.array(a)
+    b = np.array(b)
+    c = np.array(c)
+    
+    radians = np.arctan2(c[1]-b[1], c[0]-b[0]) - np.arctan2(a[1]-b[1], a[0]-b[0])
+    angle = np.abs(radians * 180.0 / np.pi)
+    
+    if angle > 180.0:
+        angle = 360 - angle
+        
+    return angle
+
+def detect_rocking(landmarks):
+    """Detect rocking motion using hip and shoulder positions"""
+    if landmarks is None:
+        return 0
+    
+    # Get relevant landmarks
+    left_hip = [landmarks[mp_pose.PoseLandmark.LEFT_HIP.value].x, 
+                landmarks[mp_pose.PoseLandmark.LEFT_HIP.value].y]
+    right_hip = [landmarks[mp_pose.PoseLandmark.RIGHT_HIP.value].x, 
+                 landmarks[mp_pose.PoseLandmark.RIGHT_HIP.value].y]
+    left_shoulder = [landmarks[mp_pose.PoseLandmark.LEFT_SHOULDER.value].x, 
+                     landmarks[mp_pose.PoseLandmark.LEFT_SHOULDER.value].y]
+    right_shoulder = [landmarks[mp_pose.PoseLandmark.RIGHT_SHOULDER.value].x, 
+                      landmarks[mp_pose.PoseLandmark.RIGHT_SHOULDER.value].y]
+    
+    # Calculate hip angle (for forward/backward rocking)
+    hip_angle = calculate_angle(left_shoulder, left_hip, right_hip)
+    
+    # Calculate shoulder angle (for side-to-side rocking)
+    shoulder_angle = calculate_angle(left_hip, left_shoulder, right_shoulder)
+    
+    rocking_score = (hip_angle + shoulder_angle) / 180.0  # Normalize
+    
+    return rocking_score
+
+def detect_flapping(landmarks):
+    """Detect flapping motion using wrist and elbow positions"""
+    if landmarks is None:
+        return 0
+    
+    # Get relevant landmarks
+    left_wrist = [landmarks[mp_pose.PoseLandmark.LEFT_WRIST.value].x, 
+                  landmarks[mp_pose.PoseLandmark.LEFT_WRIST.value].y]
+    right_wrist = [landmarks[mp_pose.PoseLandmark.RIGHT_WRIST.value].x, 
+                   landmarks[mp_pose.PoseLandmark.RIGHT_WRIST.value].y]
+    left_elbow = [landmarks[mp_pose.PoseLandmark.LEFT_ELBOW.value].x, 
+                  landmarks[mp_pose.PoseLandmark.LEFT_ELBOW.value].y]
+    right_elbow = [landmarks[mp_pose.PoseLandmark.RIGHT_ELBOW.value].x, 
+                   landmarks[mp_pose.PoseLandmark.RIGHT_ELBOW.value].y]
+    
+    # Calculate angles for both arms
+    left_arm_angle = calculate_angle(left_shoulder, left_elbow, left_wrist)
+    right_arm_angle = calculate_angle(right_shoulder, right_elbow, right_wrist)
+    
+    flapping_score = (abs(left_arm_angle - 160) + abs(right_arm_angle - 160)) / 100.0  # Normalize
+    
+    return flapping_score
+
+def analyze_repetitive_pattern(buffer, threshold):
+    """Analyze if there's a repetitive pattern in the buffer"""
+    if len(buffer) < BUFFER_SIZE:
+        return False
+    
+    # Simple analysis: check if there are regular oscillations
+    # In a real implementation, you might use FFT or autocorrelation
+import cv2
+import mediapipe as mp
+import numpy as np
+import time
+from collections import deque
+import math
+
+# Initialize MediaPipe Pose
+mp_pose = mp.solutions.pose
+mp_drawing = mp.solutions.drawing_utils
+mp_drawing_styles = mp.solutions.drawing_drawing_styles
 
 class PoseTracker:
-    """
-    Advanced pose tracker for detecting repetitive behaviors
-    using MediaPipe Pose landmarks.
-    Integrates user-specific logic for movement counting and flipped labels.
-    """
-    
-    # Define full list of landmarks to track
-    # Note: When frame is flipped, LEFT and RIGHT are swapped from the person's perspective
-    BODY_LANDMARKS = {
-        0: "NOSE", 
-        11: "LEFT_SHOULDER", 12: "RIGHT_SHOULDER",
-        13: "LEFT_ELBOW", 14: "RIGHT_ELBOW", 
-        15: "LEFT_WRIST", 16: "RIGHT_WRIST",
-        23: "LEFT_HIP", 24: "RIGHT_HIP", 
-        25: "LEFT_KNEE", 26: "RIGHT_KNEE",
-        27: "LEFT_ANKLE", 28: "RIGHT_ANKLE"
-    }
-
-    # Create a mapping for flipped labels (what the person actually sees)
-    FLIPPED_LABELS = {
-        "NOSE": "NOSE",
-        "LEFT_SHOULDER": "RIGHT_SHOULDER",
-        "RIGHT_SHOULDER": "LEFT_SHOULDER",
-        "LEFT_ELBOW": "RIGHT_ELBOW",
-        "RIGHT_ELBOW": "LEFT_ELBOW",
-        "LEFT_WRIST": "RIGHT_WRIST",
-        "RIGHT_WRIST": "LEFT_WRIST",
-        "LEFT_HIP": "RIGHT_HIP",
-        "RIGHT_HIP": "LEFT_HIP",
-        "LEFT_KNEE": "RIGHT_KNEE",
-        "RIGHT_KNEE": "LEFT_KNEE",
-        "LEFT_ANKLE": "RIGHT_ANKLE",
-        "RIGHT_ANKLE": "LEFT_ANKLE"
-    }
-
-    def __init__(self, movement_threshold=0.02):
-        self.mp_pose = mp.solutions.pose
-        self.pose = self.mp_pose.Pose(
+    def __init__(self):
+        # Initialize pose detection
+        self.pose = mp_pose.Pose(
             static_image_mode=False,
             model_complexity=1,
             enable_segmentation=False,
-            min_detection_confidence=0.5
-        )
-        self.mp_drawing = mp.solutions.drawing_utils
-        
-        self.movement_threshold = movement_threshold
-        
-        # Movement tracking
-        self.movement_counters = {name: 0 for name in self.BODY_LANDMARKS.values()}
-        self.prev_positions = {name: None for name in self.BODY_LANDMARKS.values()}
-        
-        # Pattern detection history
-        self.hand_movement_history = []
-        self.body_sway_history = []
-        self.max_history_length = 30
-        
-        # CSV logging setup
-        self.frame_count = 0
-        self.csv_file = f"body_movements_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-        self.init_csv()
-    
-    def init_csv(self):
-        """Initialize CSV file for logging movements"""
-        try:
-            with open(self.csv_file, mode='w', newline='') as file:
-                writer = csv.writer(file)
-                header = ["Timestamp"] + list(self.movement_counters.keys())
-                writer.writerow(header)
-            print(f"✓ CSV file created: {self.csv_file}")
-        except Exception as e:
-            print(f"CSV init error: {e}")
-    
-    def process_frame(self, image, draw=True):
-        """
-        Process a frame and detect pose landmarks and repetitive patterns
-        
-        Args:
-            image: OpenCV image (BGR format)
-            draw: Whether to draw landmarks on the image
-            
-        Returns:
-            dict: Contains pose_detected, landmarks, movement_counters, repetitive_patterns, annotated_image
-        """
-        try:
-            if image is None:
-                return None
-            
-            self.frame_count += 1
-            
-            # Flip image for selfie view (mirror effect) - User requested this
-            # Note: The frontend might already be flipping it, but the user's code explicitly does it.
-            # If the input image is already mirror view from frontend, we might not need to flip again,
-            # but let's stick to the user's logic for consistency with their script.
-            # However, usually backend receives raw frame. Let's assume raw frame.
-            frame = cv2.flip(image, 1)
-            
-            # Convert to RGB for MediaPipe
-            image_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            results = self.pose.process(image_rgb)
-            
-            annotated_image = frame.copy() if draw else None
-            
-            if not results.pose_landmarks:
-                if draw:
-                    cv2.putText(annotated_image, "No pose detected - Show full body", (20, 40), 
-                               cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
-                
-                return {
-                    "pose_detected": False,
-                    "annotated_image": annotated_image
-                }
-            
-            # Draw skeleton first if requested
-            if draw:
-                self.mp_drawing.draw_landmarks(
-                    annotated_image, 
-                    results.pose_landmarks, 
-                    self.mp_pose.POSE_CONNECTIONS,
-                    self.mp_drawing.DrawingSpec(color=(0, 255, 0), thickness=2, circle_radius=2),
-                    self.mp_drawing.DrawingSpec(color=(0, 0, 255), thickness=2)
-                )
+            min_detection_confidence=0.5,
+            min_tracking_confidence=0.5)
 
-            # Extract landmarks and detect movements
-            landmarks_data = self._process_landmarks(results.pose_landmarks, annotated_image, draw)
-            
-            # Detect repetitive patterns
-            patterns = self._detect_patterns(landmarks_data)
-            
-            # Log to CSV every 10 frames
-            if self.frame_count % 10 == 0:
-                self._log_to_csv()
-            
-            # Add info panel if drawing
-            if draw:
-                self._draw_info_panel(annotated_image)
+        # Parameters for repetitive behavior detection
+        self.BUFFER_SIZE = 150  # 5 seconds at 30 FPS
+        self.rocking_buffer = deque(maxlen=self.BUFFER_SIZE)
+        self.flapping_buffer = deque(maxlen=self.BUFFER_SIZE)
 
-            return {
-                "pose_detected": True,
-                "landmarks": landmarks_data,
-                "movement_counters": dict(self.movement_counters),
-                "repetitive_patterns": patterns,
-                "annotated_image": annotated_image
-            }
-            
-        except Exception as e:
-            print(f"Pose tracking error: {e}")
-            return None
-    
-    def _process_landmarks(self, pose_landmarks, frame, draw=False):
-        """Extract landmarks and update movement counters"""
-        landmarks_data = {}
-        h, w = frame.shape[:2] if frame is not None else (0, 0)
-        
-        for i, name in self.BODY_LANDMARKS.items():
-            try:
-                landmark = pose_landmarks.landmark[i]
-                cx, cy = landmark.x, landmark.y
-                
-                # Update movement counters
-                if self.prev_positions[name] is not None:
-                    dx = cx - self.prev_positions[name][0]
-                    dy = cy - self.prev_positions[name][1]
+        # Thresholds for detection
+        self.ROCKING_THRESHOLD = 0.1  # Adjust based on testing
+        self.FLAPPING_THRESHOLD = 0.15  # Adjust based on testing
 
-                    # Threshold to avoid noise
-                    if abs(dx) > self.movement_threshold or abs(dy) > self.movement_threshold:
-                        self.movement_counters[name] += 1
+    def calculate_angle(self, a, b, c):
+        """Calculate the angle between three points"""
+        a = np.array(a)
+        b = np.array(b)
+        c = np.array(c)
+        
+        radians = np.arctan2(c[1]-b[1], c[0]-b[0]) - np.arctan2(a[1]-b[1], a[0]-b[0])
+        angle = np.abs(radians * 180.0 / np.pi)
+        
+        if angle > 180.0:
+            angle = 360 - angle
+            
+        return angle
 
-                self.prev_positions[name] = (cx, cy)
-                
-                # Store landmark data
-                landmarks_data[name] = {
-                    "x": cx,
-                    "y": cy,
-                    "z": landmark.z,
-                    "visibility": landmark.visibility,
-                    "flipped_label": self.FLIPPED_LABELS[name]
-                }
-                
-                # Draw on frame with corrected labels (flipped for mirror view)
-                if draw and frame is not None:
-                    x, y = int(cx * w), int(cy * h)
-                    
-                    # Use flipped label for display
-                    display_label = self.FLIPPED_LABELS[name]
-                    
-                    # Color code: Green for detected, different colors for left/right
-                    if "LEFT" in display_label:
-                        color = (255, 0, 0)  # Blue for left (person's actual left)
-                    elif "RIGHT" in display_label:
-                        color = (0, 0, 255)  # Red for right (person's actual right)
-                    else:
-                        color = (0, 255, 0)  # Green for nose
-                    
-                    cv2.circle(frame, (x, y), 5, color, -1)
-                    
-                    # Add background to text for better visibility
-                    label_text = f"{display_label}: {self.movement_counters[name]}"
-                    (text_width, text_height), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, 0.4, 1)
-                    cv2.rectangle(frame, (x + 5, y - text_height - 8), (x + text_width + 10, y - 3), (0, 0, 0), -1)
-                    cv2.putText(frame, label_text, (x + 7, y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1)
-                
-            except IndexError:
-                continue
-                
-        return landmarks_data
+    def detect_rocking(self, landmarks):
+        """Detect rocking motion using hip and shoulder positions"""
+        if landmarks is None:
+            return 0
+        
+        # Get relevant landmarks
+        left_hip = [landmarks[mp_pose.PoseLandmark.LEFT_HIP.value].x, 
+                    landmarks[mp_pose.PoseLandmark.LEFT_HIP.value].y]
+        right_hip = [landmarks[mp_pose.PoseLandmark.RIGHT_HIP.value].x, 
+                     landmarks[mp_pose.PoseLandmark.RIGHT_HIP.value].y]
+        left_shoulder = [landmarks[mp_pose.PoseLandmark.LEFT_SHOULDER.value].x, 
+                         landmarks[mp_pose.PoseLandmark.LEFT_SHOULDER.value].y]
+        right_shoulder = [landmarks[mp_pose.PoseLandmark.RIGHT_SHOULDER.value].x, 
+                          landmarks[mp_pose.PoseLandmark.RIGHT_SHOULDER.value].y]
+        
+        # Calculate hip angle (for forward/backward rocking)
+        hip_angle = self.calculate_angle(left_shoulder, left_hip, right_hip)
+        
+        # Calculate shoulder angle (for side-to-side rocking)
+        shoulder_angle = self.calculate_angle(left_hip, left_shoulder, right_shoulder)
+        
+        rocking_score = (hip_angle + shoulder_angle) / 180.0  # Normalize
+        
+        return rocking_score
 
-    def _draw_info_panel(self, frame):
-        """Draws the information panel at the bottom of the frame"""
-        h, w = frame.shape[:2]
-        cv2.rectangle(frame, (10, h - 80), (400, h - 10), (0, 0, 0), -1)
-        cv2.putText(frame, "Blue = Your LEFT side | Red = Your RIGHT side", 
-                   (20, h - 55), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        cv2.putText(frame, f"Total Movements: {sum(self.movement_counters.values())}", 
-                   (20, h - 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
-        # Removed "Press ESC to quit" as this is a web app
+    def detect_flapping(self, landmarks):
+        """Detect flapping motion using wrist and elbow positions"""
+        if landmarks is None:
+            return 0
+        
+        # Get relevant landmarks
+        left_wrist = [landmarks[mp_pose.PoseLandmark.LEFT_WRIST.value].x, 
+                      landmarks[mp_pose.PoseLandmark.LEFT_WRIST.value].y]
+        right_wrist = [landmarks[mp_pose.PoseLandmark.RIGHT_WRIST.value].x, 
+                       landmarks[mp_pose.PoseLandmark.RIGHT_WRIST.value].y]
+        left_elbow = [landmarks[mp_pose.PoseLandmark.LEFT_ELBOW.value].x, 
+                      landmarks[mp_pose.PoseLandmark.LEFT_ELBOW.value].y]
+        right_elbow = [landmarks[mp_pose.PoseLandmark.RIGHT_ELBOW.value].x, 
+                       landmarks[mp_pose.PoseLandmark.RIGHT_ELBOW.value].y]
+        
+        # Get shoulder landmarks
+        left_shoulder = [landmarks[mp_pose.PoseLandmark.LEFT_SHOULDER.value].x, 
+                         landmarks[mp_pose.PoseLandmark.LEFT_SHOULDER.value].y]
+        right_shoulder = [landmarks[mp_pose.PoseLandmark.RIGHT_SHOULDER.value].x, 
+                          landmarks[mp_pose.PoseLandmark.RIGHT_SHOULDER.value].y]
+        
+        # Calculate angles for both arms
+        left_arm_angle = self.calculate_angle(left_shoulder, left_elbow, left_wrist)
+        right_arm_angle = self.calculate_angle(right_shoulder, right_elbow, right_wrist)
+        
+        flapping_score = (abs(left_arm_angle - 160) + abs(right_arm_angle - 160)) / 100.0  # Normalize
+        
+        return flapping_score
 
-    def _log_to_csv(self):
-        """Write current counters to CSV"""
-        try:
-            with open(self.csv_file, mode='a', newline='') as file:
-                writer = csv.writer(file)
-                timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-                row = [timestamp] + [self.movement_counters[name] for name in self.BODY_LANDMARKS.values()]
-                writer.writerow(row)
-        except Exception as e:
-            print(f"CSV logging error: {e}")
-    
-    def _detect_patterns(self, landmarks):
-        """Detect repetitive behavior patterns (Legacy logic preserved)"""
-        patterns = {
-            "hand_flapping": False,
-            "rocking": False,
-            "arm_swaying": False,
-            "total_movements": sum(self.movement_counters.values())
-        }
+    def analyze_repetitive_pattern(self, buffer, threshold):
+        """Analyze if there's a repetitive pattern in the buffer"""
+        if len(buffer) < self.BUFFER_SIZE:
+            return False
         
-        # Hand flapping detection
-        if "LEFT_WRIST" in landmarks and "RIGHT_WRIST" in landmarks:
-            left_wrist_y = landmarks["LEFT_WRIST"]["y"]
-            right_wrist_y = landmarks["RIGHT_WRIST"]["y"]
-            
-            # Track hand vertical movement
-            current_hand_height = (left_wrist_y + right_wrist_y) / 2
-            self.hand_movement_history.append(current_hand_height)
-            
-            if len(self.hand_movement_history) > self.max_history_length:
-                self.hand_movement_history.pop(0)
-            
-            # Detect oscillation (hand flapping)
-            if len(self.hand_movement_history) >= 10:
-                recent_movements = self.hand_movement_history[-10:]
-                movement_variance = np.var(recent_movements)
-                
-                # High variance indicates flapping
-                if movement_variance > 0.01:
-                    patterns["hand_flapping"] = True
+        # Simple analysis: check if there are regular oscillations
+        # In a real implementation, you might use FFT or autocorrelation
+        oscillations = 0
+        for i in range(1, len(buffer)-1):
+            if (buffer[i] > buffer[i-1] and buffer[i] > buffer[i+1]) or \
+               (buffer[i] < buffer[i-1] and buffer[i] < buffer[i+1]):
+                oscillations += 1
         
-        # Rocking detection (body sway)
-        if "LEFT_SHOULDER" in landmarks and "RIGHT_SHOULDER" in landmarks:
-            shoulder_center_x = (landmarks["LEFT_SHOULDER"]["x"] + 
-                                landmarks["RIGHT_SHOULDER"]["x"]) / 2
-            
-            self.body_sway_history.append(shoulder_center_x)
-            
-            if len(self.body_sway_history) > self.max_history_length:
-                self.body_sway_history.pop(0)
-            
-            # Detect side-to-side rocking
-            if len(self.body_sway_history) >= 10:
-                recent_sway = self.body_sway_history[-10:]
-                sway_variance = np.var(recent_sway)
-                
-                # High variance indicates rocking
-                if sway_variance > 0.005:
-                    patterns["rocking"] = True
+        oscillation_rate = oscillations / len(buffer)
         
-        # Arm swaying detection
-        if ("LEFT_WRIST" in self.movement_counters and 
-            "RIGHT_WRIST" in self.movement_counters):
-            
-            total_arm_movements = (self.movement_counters["LEFT_WRIST"] + 
-                                  self.movement_counters["RIGHT_WRIST"])
-            
-            if total_arm_movements > 20:  # Threshold for repetitive arm movement
-                patterns["arm_swaying"] = True
+        return oscillation_rate > threshold
+
+    def process_frame(self, frame):
+        # Convert BGR to RGB
+        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         
-        return patterns
-    
-    def reset_counters(self):
-        """Reset all movement counters for a new session"""
-        self.movement_counters = {name: 0 for name in self.BODY_LANDMARKS.values()}
-        self.prev_positions = {name: None for name in self.BODY_LANDMARKS.values()}
-        self.hand_movement_history.clear()
-        self.body_sway_history.clear()
-        self.frame_count = 0
+        # Process the frame with MediaPipe Pose
+        results = self.pose.process(rgb_frame)
         
-        # Create new CSV file
-        self.csv_file = f"body_movements_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-        self.init_csv()
+        rocking_detected = False
+        flapping_detected = False
+        rocking_score = 0
+        flapping_score = 0
+        
+        # Draw pose landmarks on the frame
+        if results.pose_landmarks:
+            mp_drawing.draw_landmarks(
+                frame,
+                results.pose_landmarks,
+                mp_pose.POSE_CONNECTIONS,
+                landmark_drawing_spec=mp_drawing_styles.get_default_pose_landmarks_style())
+            
+            # Detect behaviors
+            rocking_score = self.detect_rocking(results.pose_landmarks.landmark)
+            flapping_score = self.detect_flapping(results.pose_landmarks.landmark)
+            
+            # Add to buffers
+            self.rocking_buffer.append(rocking_score)
+            self.flapping_buffer.append(flapping_score)
+            
+            # Analyze for repetitive patterns
+            rocking_detected = self.analyze_repetitive_pattern(self.rocking_buffer, self.ROCKING_THRESHOLD)
+            flapping_detected = self.analyze_repetitive_pattern(self.flapping_buffer, self.FLAPPING_THRESHOLD)
+            
+        return frame, rocking_detected, flapping_detected, rocking_score, flapping_score
+
+def main():
+    print("Starting repetitive behavior detection...")
+    print("Press 'q' to quit")
+
+    # Initialize webcam
+    cap = cv2.VideoCapture(0)
+
+    # Check if camera opened successfully
+    if not cap.isOpened():
+        print("Error: Could not open camera")
+        exit()
+
+    # Set camera properties
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    cap.set(cv2.CAP_PROP_FPS, 30)
+
+    tracker = PoseTracker()
+
+    try:
+        while True:
+            # Read frame from camera
+            ret, frame = cap.read()
+            
+            if not ret:
+                print("Error: Failed to capture frame")
+                break
+            
+            # Flip frame horizontally for a mirror view
+            frame = cv2.flip(frame, 1)
+            
+            frame, rocking_detected, flapping_detected, rocking_score, flapping_score = tracker.process_frame(frame)
+            
+            # Display results
+            cv2.putText(frame, f"Rocking: {rocking_score:.2f}", (10, 30), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            cv2.putText(frame, f"Flapping: {flapping_score:.2f}", (10, 60), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            
+            if rocking_detected:
+                cv2.putText(frame, "REPETITIVE ROCKING DETECTED!", (10, 90), 
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+            
+            if flapping_detected:
+                cv2.putText(frame, "REPETITIVE FLAPPING DETECTED!", (10, 120), 
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+            
+            # If no pose detected, display a message
+            if not (rocking_detected or flapping_detected or rocking_score > 0 or flapping_score > 0):
+                cv2.putText(frame, "No pose detected", (10, 30), 
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+            
+            # Display the frame
+            cv2.imshow('Repetitive Behaviors Detection', frame)
+            
+            # Exit on 'q' key press
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+    except Exception as e:
+        print(f"An error occurred: {e}")
+    finally:
+        # Release resources
+        cap.release()
+        cv2.destroyAllWindows()
+        tracker.pose.close()
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Hand, Wifi } from 'lucide-react';
+import { Hand, Wifi, Eye, Activity, MousePointer2 } from 'lucide-react';
 
 interface GesturesData {
     gesture_joint_attention_score: 0 | 1 | 2;
@@ -37,8 +37,12 @@ export const GesturesModule: React.FC<GesturesModuleProps> = ({ onComplete }) =>
         const ws = new WebSocket(`${wsUrl}/ws/analyze`);
         ws.onopen = () => setIsConnected(true);
         ws.onmessage = (event) => {
-            const data = JSON.parse(event.data);
-            setFeedback(data);
+            try {
+                const data = JSON.parse(event.data);
+                setFeedback(data);
+            } catch (e) {
+                console.error("Error parsing WS message", e);
+            }
         };
         ws.onclose = () => setIsConnected(false);
         wsRef.current = ws;
@@ -46,7 +50,13 @@ export const GesturesModule: React.FC<GesturesModuleProps> = ({ onComplete }) =>
 
     const startCamera = async () => {
         try {
-            const mediaStream = await navigator.mediaDevices.getUserMedia({ video: true });
+            const mediaStream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                    width: 640,
+                    height: 480,
+                    frameRate: { ideal: 30 }
+                }
+            });
             setStream(mediaStream);
             if (videoRef.current) {
                 videoRef.current.srcObject = mediaStream;
@@ -83,9 +93,10 @@ export const GesturesModule: React.FC<GesturesModuleProps> = ({ onComplete }) =>
                         canvas.height = video.videoHeight;
                         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
+                        // Send frame for analysis
                         wsRef.current.send(JSON.stringify({
                             task: "gestures",
-                            image: canvas.toDataURL('image/jpeg', 0.5)
+                            image: canvas.toDataURL('image/jpeg', 0.7)
                         }));
                     }
                 }
@@ -110,21 +121,21 @@ export const GesturesModule: React.FC<GesturesModuleProps> = ({ onComplete }) =>
 
     const finishTest = () => {
         setIsRecording(false);
-        // Use feedback to determine if hands were detected/pointing
         const handsDetected = feedback?.hands_detected || false;
+        const pointingDetected = feedback?.pointing_detected || false;
 
         onComplete({
-            gesture_joint_attention_score: handsDetected ? 0 : 2, // Simple logic: Hands used = Good
-            pointing_observed: handsDetected
+            gesture_joint_attention_score: pointingDetected ? 0 : (handsDetected ? 1 : 2),
+            pointing_observed: pointingDetected
         });
     };
 
     return (
-        <Card className="w-full max-w-2xl mx-auto">
+        <Card className="w-full max-w-4xl mx-auto border-2 border-orange-200">
             <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                     <Hand className="w-6 h-6 text-orange-500" />
-                    Gestures & Pointing (Python Powered)
+                    Gestures & Multi-Modal Tracking
                     {isConnected ? (
                         <span className="text-xs bg-green-100 text-green-800 px-2 py-1 rounded flex items-center gap-1">
                             <Wifi className="w-3 h-3" /> Connected
@@ -137,41 +148,84 @@ export const GesturesModule: React.FC<GesturesModuleProps> = ({ onComplete }) =>
                 </CardTitle>
             </CardHeader>
             <CardContent className="space-y-6">
-                <div className="aspect-video bg-gray-100 rounded-lg overflow-hidden relative">
-                    <video
-                        ref={videoRef}
-                        autoPlay
-                        playsInline
-                        muted
-                        className="w-full h-full object-cover"
-                    />
-                    <canvas ref={canvasRef} className="hidden" />
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {/* Video Feed */}
+                    <div className="md:col-span-2 aspect-video bg-black rounded-lg overflow-hidden relative border-2 border-gray-200 shadow-inner">
+                        <video
+                            ref={videoRef}
+                            autoPlay
+                            playsInline
+                            muted
+                            className="w-full h-full object-cover"
+                        />
+                        <canvas ref={canvasRef} className="hidden" />
 
-                    {isRecording && feedback && (
-                        <div className="absolute top-2 left-2 bg-black/50 text-white p-2 rounded text-xs">
-                            Hands Detected: {feedback.hands_detected ? "YES" : "No"}
+                        {/* Live Status Overlay */}
+                        {isRecording && feedback && (
+                            <div className="absolute top-2 left-2 space-y-2">
+                                {/* Gaze Status */}
+                                <div className="bg-black/60 text-white px-3 py-1.5 rounded-lg text-sm backdrop-blur-sm flex items-center gap-2">
+                                    <Eye className="w-4 h-4 text-blue-400" />
+                                    <span>Gaze: <span className="font-bold text-blue-200">{feedback.gaze_direction?.toUpperCase() || "UNKNOWN"}</span></span>
+                                </div>
+
+                                {/* Gesture Status */}
+                                <div className="bg-black/60 text-white px-3 py-1.5 rounded-lg text-sm backdrop-blur-sm flex items-center gap-2">
+                                    <MousePointer2 className="w-4 h-4 text-orange-400" />
+                                    <span>Pointing: <span className={`font-bold ${feedback.pointing_detected ? "text-green-400" : "text-gray-400"}`}>
+                                        {feedback.pointing_detected ? "YES" : "NO"}
+                                    </span></span>
+                                </div>
+
+                                {/* Movement Status */}
+                                <div className="bg-black/60 text-white px-3 py-1.5 rounded-lg text-sm backdrop-blur-sm flex items-center gap-2">
+                                    <Activity className="w-4 h-4 text-purple-400" />
+                                    <span>Movement:
+                                        {feedback.rocking_detected && <span className="ml-1 text-yellow-400 font-bold">ROCKING</span>}
+                                        {feedback.hand_flapping_detected && <span className="ml-1 text-red-400 font-bold">FLAPPING</span>}
+                                        {!feedback.rocking_detected && !feedback.hand_flapping_detected && <span className="ml-1 text-gray-400">Normal</span>}
+                                    </span>
+                                </div>
+                            </div>
+                        )}
+
+                        {isRecording && (
+                            <div className="absolute top-4 right-4 bg-red-500 text-white px-3 py-1 rounded-full animate-pulse font-mono">
+                                {timeLeft}s
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Instructions & Controls */}
+                    <div className="space-y-4 flex flex-col justify-center bg-orange-50 p-4 rounded-lg border border-orange-100">
+                        <h3 className="font-semibold text-orange-900">Instructions</h3>
+                        <ul className="text-sm text-orange-800 space-y-2 list-disc list-inside">
+                            <li>Ensure the child is visible in the camera.</li>
+                            <li>Point to an object and ask the child to look.</li>
+                            <li>Ask the child to point to something.</li>
+                            <li>Observe for any repetitive movements.</li>
+                        </ul>
+
+                        <div className="pt-4">
+                            {!isRecording ? (
+                                <Button
+                                    onClick={handleStart}
+                                    disabled={!isConnected}
+                                    className="w-full bg-orange-600 hover:bg-orange-700 text-white shadow-md"
+                                >
+                                    Start Test (20s)
+                                </Button>
+                            ) : (
+                                <Button
+                                    onClick={finishTest}
+                                    variant="destructive"
+                                    className="w-full shadow-md"
+                                >
+                                    Stop Test
+                                </Button>
+                            )}
                         </div>
-                    )}
-
-                    {isRecording && (
-                        <div className="absolute top-4 right-4 bg-red-500 text-white px-3 py-1 rounded-full animate-pulse">
-                            {timeLeft}s
-                        </div>
-                    )}
-                </div>
-
-                <div className="space-y-4">
-                    <p className="text-gray-700">
-                        <strong>Instructions:</strong>
-                        Point to an object in the room and ask your child to look at it.
-                        Then ask them to point to something. The AI tracks hand usage.
-                    </p>
-
-                    {!isRecording && (
-                        <Button onClick={handleStart} disabled={!isConnected} className="w-full">
-                            Start Python-Tracked Test (20s)
-                        </Button>
-                    )}
+                    </div>
                 </div>
             </CardContent>
         </Card>

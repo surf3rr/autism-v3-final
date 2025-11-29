@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Progress } from "@/components/ui/progress";
 import { EyeContactModule } from '@/components/modules/EyeContactModule';
-import { NameResponseModule } from '@/components/modules/NameResponseModule';
+import { NameResponseModuleML } from '@/components/modules/NameResponseModule';
 import { VocalizationModule } from '@/components/modules/VocalizationModule';
 import { GesturesModule } from '@/components/modules/GesturesModule';
 import { RepetitiveBehaviorModule } from '@/components/modules/RepetitiveBehaviorModule';
@@ -167,7 +167,7 @@ export const ScreeningFlow: React.FC = () => {
 
                 <div className="min-h-[500px]">
                     {step === 1 && <EyeContactModule onComplete={handleModuleComplete} />}
-                    {step === 2 && <NameResponseModule onComplete={handleModuleComplete} />}
+                    {step === 2 && <NameResponseModuleML onComplete={handleModuleComplete} />}
                     {step === 3 && <VocalizationModule onComplete={handleModuleComplete} />}
                     {step === 4 && <GesturesModule onComplete={handleModuleComplete} />}
                     {step === 5 && <RepetitiveBehaviorModule onComplete={handleModuleComplete} />}

@@ -7,6 +7,8 @@ import Index from "./pages/Index";
 import NotFound from "./pages/NotFound";
 import { ScreeningFlow } from "./pages/ScreeningFlow";
 import { ResultsPage } from "./pages/ResultsPage";
+import { GazeTrackingDemo } from "./components/modules/GazeTrackingDemo";
+import { GazeTrackingMLDemo } from "./components/modules/GazeTrackingMLDemo";
 
 const queryClient = new QueryClient();
 
@@ -20,6 +22,8 @@ const App = () => (
           <Route path="/" element={<Index />} />
           <Route path="/screening" element={<ScreeningFlow />} />
           <Route path="/results" element={<ResultsPage />} />
+          <Route path="/gaze-demo" element={<GazeTrackingDemo />} />
+          <Route path="/gaze-ml-demo" element={<GazeTrackingMLDemo />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>

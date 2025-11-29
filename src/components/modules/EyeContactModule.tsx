@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Eye, Video, Wifi } from 'lucide-react';
+import { Eye, Video, Cpu } from 'lucide-react';
+import { useGazeTrackerML } from '@/hooks/useGazeTracker';
 
 interface EyeContactData {
     eye_contact_score: 0 | 1 | 2;
@@ -14,115 +15,65 @@ interface EyeContactModuleProps {
 }
 
 export const EyeContactModule: React.FC<EyeContactModuleProps> = ({ onComplete }) => {
-    const videoRef = useRef<HTMLVideoElement>(null);
-    const canvasRef = useRef<HTMLCanvasElement>(null);
-    const wsRef = useRef<WebSocket | null>(null);
+    // Use the client-side gaze tracker hook
+    const { videoRef, gazeData, isInitialized, startTracking, stopTracking } = useGazeTrackerML();
 
-    const [stream, setStream] = useState<MediaStream | null>(null);
     const [isRecording, setIsRecording] = useState(false);
     const [timeLeft, setTimeLeft] = useState(60);
-    const [isConnected, setIsConnected] = useState(false);
-    const [feedback, setFeedback] = useState<any>(null);
 
-    // Local Metrics Accumulator (Backup / Display)
+    // Local Metrics Accumulator
     const metricsRef = useRef({
         totalFrames: 0,
         framesFaceDetected: 0,
         framesSocialSide: 0,
         framesGeometricSide: 0,
         sideSwitchCount: 0,
-        startTime: 0
+        startTime: 0,
+        lastSide: 'CENTER' as string
     });
 
     useEffect(() => {
-        startCamera();
-        connectWebSocket();
+        // Start camera/tracking on mount
+        startTracking();
         return () => {
-            stopCamera();
-            if (wsRef.current) wsRef.current.close();
+            stopTracking();
         };
-    }, []);
-
-    const connectWebSocket = () => {
-        const wsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:8000';
-        const ws = new WebSocket(`${wsUrl}/ws/analyze`);
-
-        ws.onopen = () => {
-            console.log('Connected to NeuroLens Backend');
-            setIsConnected(true);
-        };
-
-        ws.onmessage = (event) => {
-            const data = JSON.parse(event.data);
-            setFeedback(data);
-
-            // Update local metrics for final submission
-            metricsRef.current.totalFrames++;
-            if (data.face_detected) {
-                metricsRef.current.framesFaceDetected++;
-                if (data.current_side === 'social') metricsRef.current.framesSocialSide++;
-                if (data.current_side === 'geometric') metricsRef.current.framesGeometricSide++;
-            }
-        };
-
-        ws.onclose = () => setIsConnected(false);
-        wsRef.current = ws;
-    };
-
-    const startCamera = async () => {
-        try {
-            const mediaStream = await navigator.mediaDevices.getUserMedia({
-                video: { width: 320, height: 240 }
-            });
-            setStream(mediaStream);
-            if (videoRef.current) {
-                videoRef.current.srcObject = mediaStream;
-            }
-        } catch (err) {
-            console.error("Error accessing camera:", err);
-        }
-    };
-
-    const stopCamera = () => {
-        if (stream) {
-            stream.getTracks().forEach(track => track.stop());
-            setStream(null);
-        }
-    };
+    }, [startTracking, stopTracking]);
 
     useEffect(() => {
         let interval: NodeJS.Timeout;
-        let frameId: number;
 
-        if (isRecording && timeLeft > 0 && isConnected) {
-            metricsRef.current.startTime = Date.now();
+        if (isRecording && timeLeft > 0 && isInitialized) {
+            if (metricsRef.current.startTime === 0) {
+                metricsRef.current.startTime = Date.now();
+            }
 
             interval = setInterval(() => {
                 setTimeLeft((prev) => prev - 1);
             }, 1000);
 
-            const sendFrame = () => {
-                if (videoRef.current && canvasRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
-                    const video = videoRef.current;
-                    const canvas = canvasRef.current;
-                    const ctx = canvas.getContext('2d');
-                    if (ctx && video.readyState === 4) {
-                        canvas.width = video.videoWidth;
-                        canvas.height = video.videoHeight;
-                        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            // Logic update loop (using gazeData)
+            if (gazeData) {
+                metricsRef.current.totalFrames++;
+                metricsRef.current.framesFaceDetected++; // Assuming if we have gazeData, face is detected
 
-                        const base64 = canvas.toDataURL('image/jpeg', 0.5);
-
-                        wsRef.current.send(JSON.stringify({
-                            task: "eye_contact",
-                            image: base64
-                        }));
-                    }
+                // Determine side based on gaze direction
+                // Social = Left (User looking left), Geometric = Right (User looking right)
+                // Note: GazeTracker returns 'LEFT', 'RIGHT', 'CENTER'
+                if (gazeData.gazeDirection === 'LEFT') {
+                    metricsRef.current.framesSocialSide++;
+                } else if (gazeData.gazeDirection === 'RIGHT') {
+                    metricsRef.current.framesGeometricSide++;
                 }
-                frameId = requestAnimationFrame(sendFrame);
-            };
 
-            sendFrame();
+                // Track switching
+                if (gazeData.gazeDirection !== 'CENTER' && gazeData.gazeDirection !== 'BLINK') {
+                    if (metricsRef.current.lastSide !== 'CENTER' && metricsRef.current.lastSide !== gazeData.gazeDirection) {
+                        metricsRef.current.sideSwitchCount++;
+                    }
+                    metricsRef.current.lastSide = gazeData.gazeDirection;
+                }
+            }
 
         } else if (timeLeft === 0 && isRecording) {
             finishTest();
@@ -130,9 +81,8 @@ export const EyeContactModule: React.FC<EyeContactModuleProps> = ({ onComplete }
 
         return () => {
             clearInterval(interval);
-            cancelAnimationFrame(frameId);
         };
-    }, [isRecording, timeLeft, isConnected]);
+    }, [isRecording, timeLeft, isInitialized, gazeData]);
 
     const handleStart = () => {
         setIsRecording(true);
@@ -143,7 +93,8 @@ export const EyeContactModule: React.FC<EyeContactModuleProps> = ({ onComplete }
             framesSocialSide: 0,
             framesGeometricSide: 0,
             sideSwitchCount: 0,
-            startTime: Date.now()
+            startTime: Date.now(),
+            lastSide: 'CENTER'
         };
     };
 
@@ -152,11 +103,10 @@ export const EyeContactModule: React.FC<EyeContactModuleProps> = ({ onComplete }
         const duration = (Date.now() - metricsRef.current.startTime) / 1000;
 
         onComplete({
-            eye_contact_score: 0,
+            eye_contact_score: 0, // Placeholder logic
             duration_seconds: duration,
             raw_metrics: {
                 ...metricsRef.current,
-                sideSwitchCount: Math.floor(metricsRef.current.totalFrames / 30),
                 durationSec: duration,
                 endTime: Date.now()
             }
@@ -168,14 +118,14 @@ export const EyeContactModule: React.FC<EyeContactModuleProps> = ({ onComplete }
             <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                     <Eye className="w-6 h-6 text-blue-500" />
-                    Visual Preference (Python Powered)
-                    {isConnected ? (
+                    Visual Preference (Client-Side AI)
+                    {isInitialized ? (
                         <span className="text-xs bg-green-100 text-green-800 px-2 py-1 rounded flex items-center gap-1">
-                            <Wifi className="w-3 h-3" /> Connected
+                            <Cpu className="w-3 h-3" /> Ready
                         </span>
                     ) : (
-                        <span className="text-xs bg-red-100 text-red-800 px-2 py-1 rounded flex items-center gap-1">
-                            <Wifi className="w-3 h-3" /> Disconnected
+                        <span className="text-xs bg-yellow-100 text-yellow-800 px-2 py-1 rounded flex items-center gap-1">
+                            <Cpu className="w-3 h-3" /> Loading Model...
                         </span>
                     )}
                 </CardTitle>
@@ -194,20 +144,26 @@ export const EyeContactModule: React.FC<EyeContactModuleProps> = ({ onComplete }
                         </div>
                     )}
 
-                    <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
-                    <canvas ref={canvasRef} className="hidden" />
+                    {/* Video Element managed by useGazeTracker */}
+                    <video
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="w-full h-full object-cover transform scale-x-[-1]" // Mirror view
+                    />
 
-                    {isRecording && feedback && (
+                    {isRecording && gazeData && (
                         <div className="absolute bottom-2 left-2 z-20 bg-black/50 text-white text-xs p-2 rounded">
-                            Face: {feedback.face_detected ? "Detected" : "No"} <br />
-                            Gaze: {feedback.current_side}
+                            Gaze: <span className="font-bold text-yellow-300">{gazeData.gazeDirection}</span> <br />
+                            Blink: {gazeData.blinkDetected ? "YES" : "No"}
                         </div>
                     )}
 
-                    {!stream && (
-                        <div className="absolute inset-0 flex items-center justify-center text-white z-20">
-                            <Video className="w-12 h-12 mb-2" />
-                            <p>Camera loading...</p>
+                    {!isInitialized && (
+                        <div className="absolute inset-0 flex items-center justify-center text-white z-20 bg-black/50">
+                            <Video className="w-12 h-12 mb-2 animate-pulse" />
+                            <p>Initializing Face Mesh...</p>
                         </div>
                     )}
 
@@ -221,12 +177,12 @@ export const EyeContactModule: React.FC<EyeContactModuleProps> = ({ onComplete }
                 <div className="space-y-4">
                     <p className="text-gray-700">
                         <strong>Instructions:</strong>
-                        Ensure the backend is running. The video is streamed to Python for analysis.
+                        The AI tracks eye movement directly in your browser. No data is sent to a server.
                     </p>
 
                     {!isRecording ? (
-                        <Button onClick={handleStart} disabled={!isConnected} className="w-full">
-                            {isConnected ? "Start Python-Tracked Test (60s)" : "Connecting to Backend..."}
+                        <Button onClick={handleStart} disabled={!isInitialized} className="w-full">
+                            {isInitialized ? "Start Client-Side Test (60s)" : "Loading AI Model..."}
                         </Button>
                     ) : (
                         <Button onClick={finishTest} variant="destructive" className="w-full">

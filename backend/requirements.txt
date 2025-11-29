@@ -4,3 +4,9 @@ pydantic
 mediapipe
 opencv-python
 numpy
+vosk
+librosa
+scikit-learn
+xgboost
+joblib
+tensorflow
